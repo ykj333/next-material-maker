@@ -28,7 +28,7 @@ function buildAgentTree(request: MaterialRequest): AgentTreeNode {
       {
         id: "drawing-card-agent",
         label: "드로잉 카드 에이전트",
-        role: "GPT-IMAGE2용 대표 그림 프롬프트 생성",
+        role: "대표 그림 프롬프트 생성",
         status: "complete"
       },
       {

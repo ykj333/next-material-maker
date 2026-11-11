@@ -198,7 +198,7 @@ export default function Home() {
             <div className="emptyState">
               <Loader2 className="spin" size={38} />
               <h2>에이전트 트리가 작업을 나누는 중입니다.</h2>
-              <p>텍스트 설계와 GPT-IMAGE2 드로잉 카드 프롬프트를 병렬로 준비합니다.</p>
+              <p>텍스트 설계와 드로잉 카드 이미지 프롬프트를 준비합니다.</p>
             </div>
           ) : null}
 

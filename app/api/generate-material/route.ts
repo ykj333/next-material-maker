@@ -104,8 +104,7 @@ async function generateOpenAIText(openai: OpenAI, prompt: string): Promise<strin
   return response.output_text || "생성된 텍스트가 없습니다.";
 }
 
-async function generateOpenAIImage(openai: OpenAI, prompt: string): Promise<string | null> {
-  const imageModel = process.env.OPENAI_IMAGE_MODEL || "gpt-image-2";
+async function generateOpenAIImage(openai: OpenAI, prompt: string, imageModel: string): Promise<string | null> {
   const image = await openai.images.generate({
     model: imageModel,
     prompt,
@@ -124,7 +123,7 @@ export async function POST(request: Request) {
     const materialRequest = validateMaterialRequest(body);
     const blueprint = await orchestrateMaterial(materialRequest);
     const textModel = process.env.OPENAI_TEXT_MODEL || "gpt-5";
-    const imageModel = process.env.OPENAI_IMAGE_MODEL || "gpt-image-2";
+    const imageModel = process.env.OPENAI_IMAGE_MODEL || "gpt-image-2.6-sunburst";
 
     if (!process.env.OPENAI_API_KEY) {
       return NextResponse.json(buildFallbackResult(materialRequest, blueprint, "OPENAI_API_KEY가 없어 로컬 예시 결과를 반환했습니다."));
@@ -137,7 +136,7 @@ export async function POST(request: Request) {
     try {
       [generatedText, generatedImage] = await Promise.all([
         generateOpenAIText(openai, blueprint.prompt),
-        generateOpenAIImage(openai, blueprint.imagePrompt)
+        generateOpenAIImage(openai, blueprint.imagePrompt, imageModel)
       ]);
     } catch (openAIError) {
       return NextResponse.json(buildFallbackResult(materialRequest, blueprint, `${sanitizeError(openAIError)} 로컬 예시 결과를 반환했습니다.`));

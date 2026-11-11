@@ -15,7 +15,7 @@ npm run dev
 
 ```bash
 OPENAI_API_KEY=...
-OPENAI_IMAGE_MODEL=gpt-image-2
+OPENAI_IMAGE_MODEL=gpt-image-2.6-sunburst
 OPENAI_TEXT_MODEL=gpt-5
 ```
 
