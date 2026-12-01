@@ -1,24 +1,12 @@
 import OpenAI from "openai";
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
+import { deviceIdentity, imageQuota } from "@/lib/image-quota";
 import { orchestrateMaterial, validateMaterialRequest } from "@/lib/agents/orchestrator";
 import type { GeneratedMaterial, MaterialRequest } from "@/lib/agents/types";
 
 export const runtime = "nodejs";
-
-function localFallbackImage(title: string): string {
-  const svg = `
-  <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-    <rect width="1024" height="1024" fill="#f7efe1"/>
-    <rect x="96" y="96" width="832" height="832" rx="28" fill="#fffaf0" stroke="#1f2933" stroke-width="10"/>
-    <path d="M210 660 C340 520, 470 720, 620 560 S790 500, 836 646" fill="none" stroke="#0f766e" stroke-width="18" stroke-linecap="round"/>
-    <circle cx="340" cy="365" r="80" fill="#f4a261" stroke="#1f2933" stroke-width="10"/>
-    <rect x="506" y="300" width="210" height="150" rx="24" fill="#9fd3c7" stroke="#1f2933" stroke-width="10"/>
-    <path d="M250 780 H775" stroke="#1f2933" stroke-width="10" stroke-linecap="round"/>
-    <text x="512" y="845" text-anchor="middle" font-size="46" font-family="Arial, sans-serif" fill="#1f2933">${title.slice(0, 16)}</text>
-  </svg>`;
-
-  return `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
-}
+export const maxDuration = 180;
 
 function localFallbackText(request: MaterialRequest, prompt: string): string {
   const age = request.age === "mixed" ? "혼합 연령" : `만 ${request.age}세`;
@@ -64,27 +52,6 @@ function localFallbackText(request: MaterialRequest, prompt: string): string {
   ].join("\n");
 }
 
-function sanitizeError(error: unknown): string {
-  const message = error instanceof Error ? error.message : "OpenAI 호출 중 오류가 발생했습니다.";
-
-  if (message.toLowerCase().includes("api key")) {
-    return "OpenAI API 키를 확인해 주세요.";
-  }
-
-  return message.replace(/sk-[A-Za-z0-9_-]+/g, "sk-***");
-}
-
-function buildFallbackResult(materialRequest: MaterialRequest, blueprint: Awaited<ReturnType<typeof orchestrateMaterial>>, note: string): GeneratedMaterial {
-  return {
-    ...blueprint,
-    prompt: localFallbackText(materialRequest, blueprint.prompt),
-    imageDataUrl: localFallbackImage(blueprint.title),
-    modelUsed: { text: "local-fallback", image: "local-fallback" },
-    source: "local-fallback",
-    note
-  };
-}
-
 async function generateOpenAIText(openai: OpenAI, prompt: string): Promise<string> {
   const textModel = process.env.OPENAI_TEXT_MODEL || "gpt-5";
   const response = await openai.responses.create({
@@ -118,40 +85,54 @@ async function generateOpenAIImage(openai: OpenAI, prompt: string, imageModel: s
 }
 
 export async function POST(request: Request) {
+  const origin = request.headers.get("origin");
+  if (origin && origin !== new URL(request.url).origin) {
+    return NextResponse.json({ error: "허용되지 않은 요청입니다." }, { status: 403 });
+  }
+  let materialRequest: MaterialRequest;
   try {
     const body = (await request.json()) as Partial<MaterialRequest>;
-    const materialRequest = validateMaterialRequest(body);
+    materialRequest = validateMaterialRequest(body);
+  } catch {
+    return NextResponse.json({ error: "교구 유형, 주제, 연령, 수업 목표를 확인해 주세요." }, { status: 400 });
+  }
+  try {
+    const device = await deviceIdentity();
+    if (!device) return NextResponse.json({ error: "페이지를 새로고침해 하루 사용량을 확인해 주세요." }, { status: 428 });
+    if (!process.env.OPENAI_API_KEY) {
+      return NextResponse.json({ error: "이미지 생성 서비스를 준비 중입니다. 잠시 후 다시 시도해 주세요." }, { status: 503 });
+    }
     const blueprint = await orchestrateMaterial(materialRequest);
     const textModel = process.env.OPENAI_TEXT_MODEL || "gpt-5";
     const imageModel = process.env.OPENAI_IMAGE_MODEL || "gpt-image-2.6-sunburst";
 
-    if (!process.env.OPENAI_API_KEY) {
-      return NextResponse.json(buildFallbackResult(materialRequest, blueprint, "OPENAI_API_KEY가 없어 로컬 예시 결과를 반환했습니다."));
+    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, maxRetries: 0, timeout: 150000 });
+    const requestId = randomUUID();
+    const quota = await imageQuota("reserve", device, requestId);
+    if (!quota.allowed) {
+      return NextResponse.json({ error: "오늘의 이미지 생성 한도 3회를 모두 사용했습니다. 한국 시간 자정 이후 다시 이용해 주세요.", quota }, { status: 429, headers: { "Cache-Control": "private, no-store", "Retry-After": String(Math.max(1, Math.ceil((Date.parse(quota.resetAt) - Date.now()) / 1000))) } });
     }
-
-    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-    let generatedText: string;
-    let generatedImage: string | null;
-
-    try {
-      [generatedText, generatedImage] = await Promise.all([
-        generateOpenAIText(openai, blueprint.prompt),
-        generateOpenAIImage(openai, blueprint.imagePrompt, imageModel)
-      ]);
-    } catch (openAIError) {
-      return NextResponse.json(buildFallbackResult(materialRequest, blueprint, `${sanitizeError(openAIError)} 로컬 예시 결과를 반환했습니다.`));
+    const [text, image] = await Promise.allSettled([
+      generateOpenAIText(openai, blueprint.prompt),
+      generateOpenAIImage(openai, blueprint.imagePrompt, imageModel)
+    ]);
+    if (image.status === "rejected" || !image.value) {
+      const restoredQuota = await imageQuota("release", device, requestId);
+      return NextResponse.json({ error: "이미지 생성에 실패했습니다. 사용 횟수가 복구되었으니 다시 시도해 주세요.", quota: restoredQuota }, { status: 502, headers: { "Cache-Control": "private, no-store" } });
     }
 
     const result: GeneratedMaterial = {
       ...blueprint,
-      prompt: generatedText,
-      imageDataUrl: generatedImage,
-      modelUsed: { text: textModel, image: imageModel },
-      source: "openai"
+      prompt: text.status === "fulfilled" ? text.value : localFallbackText(materialRequest, blueprint.prompt),
+      imageDataUrl: image.value,
+      modelUsed: { text: text.status === "fulfilled" ? textModel : "local-fallback", image: imageModel },
+      source: "openai",
+      ...(text.status === "rejected" ? { note: "이미지는 생성되었으며, 교사용 글은 기본 안내로 제공됩니다." } : {})
     };
 
-    return NextResponse.json(result);
-  } catch (error) {
-    return NextResponse.json({ error: sanitizeError(error) }, { status: 400 });
+    const currentQuota = await imageQuota("status", device).catch(() => quota);
+    return NextResponse.json({ ...result, quota: currentQuota }, { headers: { "Cache-Control": "private, no-store" } });
+  } catch {
+    return NextResponse.json({ error: "생성 서비스를 이용할 수 없습니다. 잠시 후 다시 시도해 주세요." }, { status: 503, headers: { "Cache-Control": "private, no-store" } });
   }
 }

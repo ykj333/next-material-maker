@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import { BookOpen, Check, ClipboardList, Copy, Download, Layers, Loader2, Network, Sparkles, Wand2 } from "lucide-react";
 import type { AgentTreeNode, GeneratedMaterial, MaterialRequest, MaterialType } from "@/lib/agents/types";
+import type { ImageQuota } from "@/lib/quota-types";
 
 const materialOptions: Array<{
   value: MaterialType;
@@ -52,12 +53,39 @@ export default function Home() {
   const [result, setResult] = useState<GeneratedMaterial | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [quota, setQuota] = useState<ImageQuota | null>(null);
+  const [quotaError, setQuotaError] = useState("");
 
   const selectedOption = useMemo(() => materialOptions.find((option) => option.value === form.materialType), [form.materialType]);
 
   useEffect(() => {
     const id = window.setTimeout(() => setMounted(true), 0);
     return () => window.clearTimeout(id);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function refreshQuota() {
+      try {
+        const response = await fetch("/api/quota-status", { cache: "no-store" });
+        if (!response.ok) throw new Error();
+        const status: ImageQuota = await response.json();
+        if (active) {
+          setQuota(status);
+          setQuotaError("");
+        }
+      } catch {
+        if (active) setQuotaError("사용량 확인 실패 · 잠시 후 다시 시도해 주세요.");
+      }
+    }
+    void refreshQuota();
+    window.addEventListener("focus", refreshQuota);
+    const interval = window.setInterval(refreshQuota, 30000);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refreshQuota);
+      window.clearInterval(interval);
+    };
   }, []);
 
   async function generateMaterial() {
@@ -72,6 +100,7 @@ export default function Home() {
         body: JSON.stringify(form)
       });
       const payload = await response.json();
+      if (payload.quota) setQuota(payload.quota);
 
       if (!response.ok) {
         throw new Error(payload.error || "생성에 실패했습니다.");
@@ -82,6 +111,9 @@ export default function Home() {
       setError(caught instanceof Error ? caught.message : "생성에 실패했습니다.");
     } finally {
       setLoading(false);
+      void fetch("/api/quota-status", { cache: "no-store" })
+        .then(async (response) => { if (response.ok) setQuota(await response.json()); })
+        .catch(() => {});
     }
   }
 
@@ -177,7 +209,13 @@ export default function Home() {
             <textarea value={form.constraints} onChange={(event) => setForm((current) => ({ ...current, constraints: event.target.value }))} placeholder="예: 실외 놀이와 연결, 인쇄용 여백 크게" />
           </label>
 
-          <button className="generateButton" onClick={generateMaterial} disabled={loading} type="button">
+          <div className="quotaStatus" role="status" aria-live="polite">
+            <strong>하루 제한- {quota ? `${quota.used}회/3회` : "확인 중/3회"}</strong>
+            <small>이 브라우저 기준 · 한국 시간 자정 초기화</small>
+            {quotaError ? <small className="errorText">{quotaError}</small> : null}
+            {quota && quota.used >= quota.limit ? <small>오늘의 이미지 생성 한도를 모두 사용했습니다.</small> : null}
+          </div>
+          <button className="generateButton" onClick={generateMaterial} disabled={loading || !quota || !!quotaError || quota.used >= quota.limit} type="button">
             {loading ? <Loader2 className="spin" size={20} /> : <Wand2 size={20} />}
             <span>{loading ? "생성 중" : `${selectedOption?.label ?? "교구"} 생성`}</span>
           </button>

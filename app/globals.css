@@ -409,6 +409,20 @@ textarea:focus {
   animation: spin 900ms linear infinite;
 }
 
+.quotaStatus {
+  display: grid;
+  gap: 6px;
+  margin: 16px 0 12px;
+  padding: 12px;
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.quotaStatus small {
+  color: var(--muted);
+}
+
 .errorText,
 .noteText {
   margin: 14px 0 0;
